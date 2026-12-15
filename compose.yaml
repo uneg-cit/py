@@ -1,0 +1,94 @@
+x-python-runtime: &python-runtime
+  user: "10001:10001"
+  group_add:
+    - "${PYTHON_LOG_GID:-10001}"
+  init: true
+  read_only: true
+  cap_drop: [ALL]
+  security_opt:
+    - no-new-privileges:true
+  tmpfs:
+    - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777
+  pids_limit: 128
+  stop_grace_period: 30s
+  logging:
+    driver: local
+    options:
+      max-size: "10m"
+      max-file: "3"
+
+x-app-mount: &app-mount
+  type: bind
+  source: ./app
+  target: /app
+  read_only: true
+  bind:
+    create_host_path: false
+
+x-log-config: &log-config
+  type: bind
+  source: ./data/logging.json
+  target: /config/logging.json
+  read_only: true
+  bind:
+    create_host_path: false
+
+services:
+  api:
+    <<: *python-runtime
+    build:
+      context: .
+      args:
+        PYTHON_BASE_IMAGE: "${PYTHON_BASE_IMAGE:-python-base:${PYTHON_VERSION:-3.12}-trixie}"
+      dockerfile_inline: |
+        ARG PYTHON_BASE_IMAGE
+        FROM $${PYTHON_BASE_IMAGE}
+        USER root
+        COPY app/requirements-api.txt /tmp/requirements.txt
+        RUN python -m pip install --no-cache-dir -r /tmp/requirements.txt \
+            && rm /tmp/requirements.txt
+        USER 10001:10001
+    command:
+      - python
+      - -m
+      - uvicorn
+      - api:app
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8000"
+      - --workers
+      - "1"
+      - --log-config
+      - /config/logging.json
+    ports:
+      - "127.0.0.1:${API_PORT:-8000}:8000"
+    volumes:
+      - *app-mount
+      - *log-config
+      - type: bind
+        source: ./data/logs/api
+        target: /logs
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: [CMD, python, -c, "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health', timeout=2).close()"]
+      interval: 30s
+      timeout: 3s
+      start_period: 5s
+      retries: 3
+
+  script:
+    <<: *python-runtime
+    profiles: [script]
+    image: "${PYTHON_BASE_IMAGE:-python-base:${PYTHON_VERSION:-3.12}-trixie}"
+    pull_policy: never
+    command: ["python", "job.py"]
+    volumes:
+      - *app-mount
+      - *log-config
+      - type: bind
+        source: ./data/logs/script
+        target: /logs
+        bind:
+          create_host_path: false
